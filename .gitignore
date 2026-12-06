@@ -3,3 +3,5 @@
 *.json
 # build output: binaries come from a tagged build, not from the repo
 /hifiasm
+/builds/
+/hifiasm_linux_x86-64
