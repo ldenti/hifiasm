@@ -13,6 +13,9 @@
 #include "kvec.h"
 
 extern const unsigned char seq_nt4_table[256];
+#ifdef ED_FAST_CHECK
+extern uint64_t ed_fast_hit, ed_fast_miss;
+#endif
 typedef uint64_t Word;
 typedef uint32_t Word_32;
 typedef struct {size_t n, m; uint16_t *a; } asg16_v;
@@ -3724,7 +3727,44 @@ inline void ed_band_cal_extension_64_1_w_trace(char *pstr, int32_t pn, char *tst
     return;
 }
 
+///1 if tstr[0,tn) == pstr[d0,d0+tn) and every base is A/C/G/T (N never matches in ed_core_64)
+static inline int ed_exact_on_diag(const char *pstr, int32_t pn, const char *tstr, int32_t tn, int32_t d0)
+{
+	int32_t i;
+	if (tn <= 0 || d0 < 0 || d0 + tn > pn) return 0;
+	if (memcmp(tstr, pstr + d0, tn) != 0) return 0;
+	for (i = 0; i < tn; i++) if (seq_nt4_table[(uint8_t)tstr[i]] >= 4) return 0;
+	return 1;
+}
+
+inline void ed_band_cal_semi_64_w_absent_diag_dp(char *pstr, int32_t pn, char *tstr, int32_t tn, int32_t thre, int32_t abs_diag, bit_extz_t *ez);
+
 inline void ed_band_cal_semi_64_w_absent_diag(char *pstr, int32_t pn, char *tstr, int32_t tn, int32_t thre, int32_t abs_diag, bit_extz_t *ez)
+{
+	int32_t cut0 = thre+(thre<<1);
+	///fast path: the query matches the target exactly on the main diagonal of the band.
+	///The DP then always ends with err = 0 at pe = main diagonal (the tie-break below
+	///prefers the main diagonal), so the result is identical and the DP can be skipped.
+	if((pn <= tn + cut0) && (tn <= pn + cut0) && ed_exact_on_diag(pstr, pn, tstr, tn, thre - abs_diag)) {
+#ifdef ED_FAST_CHECK
+		ed_band_cal_semi_64_w_absent_diag_dp(pstr, pn, tstr, tn, thre, abs_diag, ez);
+		if(ez->err != 0 || ez->pe != tn - 1 - abs_diag + thre || ez->ps != -1 || ez->ts != 0 || ez->te != tn - 1) {
+			fprintf(stderr, "ED_FAST_CHECK mismatch: err=%d pe=%d exp_pe=%d pn=%d tn=%d thre=%d abs=%d\n", ez->err, ez->pe, tn - 1 - abs_diag + thre, pn, tn, thre, abs_diag);
+			abort();
+		}
+		__sync_fetch_and_add(&ed_fast_hit, 1);
+#endif
+		init_base_ed(*ez, thre, pn, tn); ez->ps = -1; ez->ts = 0; ez->te = tn-1;
+		ez->err = 0; ez->pe = tn - 1 - abs_diag + thre;
+		return;
+	}
+#ifdef ED_FAST_CHECK
+	__sync_fetch_and_add(&ed_fast_miss, 1);
+#endif
+	ed_band_cal_semi_64_w_absent_diag_dp(pstr, pn, tstr, tn, thre, abs_diag, ez);
+}
+
+inline void ed_band_cal_semi_64_w_absent_diag_dp(char *pstr, int32_t pn, char *tstr, int32_t tn, int32_t thre, int32_t abs_diag, bit_extz_t *ez)
 {
 	init_base_ed(*ez, thre, pn, tn); ez->ps = ez->pe = -1; ez->ts = 0; ez->te = tn-1;
 	Word c, Peq[5] = {0}, VP = 0, VN, X, D0, HN, HP, mm;

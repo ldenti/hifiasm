@@ -60,6 +60,7 @@ struct ha_abuf_s {
 	ha_mz1_v mz;
 	seed1_t *seed;
 	anchor1_t *a;
+	anchor1_t *tmp; uint64_t m_tmp;///scratch for ha_an1_sort_stable
 };
 
 struct ha_abufl_s {
@@ -68,14 +69,15 @@ struct ha_abufl_s {
 	ha_mzl_v mz;
 	seedl_t *seed;
 	anchor1_t *a;
+	anchor1_t *tmp; uint64_t m_tmp;///scratch for ha_an1_sort_stable
 };
 
 #define HA_ABUF_INIT(HType, MZType, SDType, sf) \
 HType *sf##_init_buf(void *km){HType *b = NULL; KCALLOC((km), b, 1); return b;}\
 HType *sf##_init(void){return (HType*)calloc(1, sizeof(HType));}\
-void sf##_free_buf(void *km, HType *ab, int is_z){if(ab){kfree(km, ab->seed); kfree(km, ab->a); kfree(km, ab->mz.a); if((is_z)){memset(ab, 0, sizeof(*ab));}}}\
-void sf##_destroy_buf(void *km, HType *ab){if(ab){kfree(km, ab->seed); kfree(km, ab->a); kfree(km, ab->mz.a); kfree(km, ab);}}\
-void sf##_destroy(HType *ab){if(ab){free(ab->seed); free(ab->a); free(ab->mz.a); free(ab);}}\
+void sf##_free_buf(void *km, HType *ab, int is_z){if(ab){kfree(km, ab->seed); kfree(km, ab->a); kfree(km, ab->mz.a); kfree(km, ab->tmp); if((is_z)){memset(ab, 0, sizeof(*ab));}}}\
+void sf##_destroy_buf(void *km, HType *ab){if(ab){kfree(km, ab->seed); kfree(km, ab->a); kfree(km, ab->mz.a); kfree(km, ab->tmp); kfree(km, ab);}}\
+void sf##_destroy(HType *ab){if(ab){free(ab->seed); free(ab->a); free(ab->mz.a); free(ab->tmp); free(ab);}}\
 uint64_t sf##_mem(const HType *ab){\
 	return ab->m_a * sizeof(anchor1_t) + ab->mz.m * (sizeof(MZType) + sizeof(SDType)) + sizeof(HType);\
 }
@@ -987,6 +989,34 @@ uint32_t *low_occ)
 }
 
 
+///Stable LSD radix sort of a[0,n) by (srt>>32), i.e. by (target read, strand).
+///minimizers_qgen0() emits the anchors in strictly increasing self_off order, so
+///a stable sort on the upper 32 bits gives the same order by the full 64-bit srt
+///as radix_sort_ha_an1(); groups with equal srt are then sorted by other_off as
+///before. The keys (srt, other_off) are unique, so the final order is identical.
+#ifdef AN1_SORT_CHECK
+uint64_t an1_chk_mono = 0, an1_chk_nomono = 0;
+#endif
+#define HA_AN1_LSD_BITS 11
+static void ha_an1_sort_stable(anchor1_t *a, uint64_t n, anchor1_t **tmp, uint64_t *m_tmp)
+{
+	uint64_t i, kmax = 0, cnt[1<<HA_AN1_LSD_BITS], m = (1<<HA_AN1_LSD_BITS) - 1, sum, c;
+	anchor1_t *src = a, *dst, *t; int32_t sh, nb;
+	for (i = 0; i < n; i++) kmax |= (a[i].srt>>32);
+	for (nb = 0; kmax; kmax >>= 1) nb++;
+	if (nb == 0) return;
+	if (n > *m_tmp) { *m_tmp = n; REALLOC(*tmp, *m_tmp); }
+	dst = *tmp;
+	for (sh = 32; sh < 32 + nb; sh += HA_AN1_LSD_BITS) {
+		memset(cnt, 0, sizeof(cnt));
+		for (i = 0; i < n; i++) cnt[(src[i].srt>>sh)&m]++;
+		for (i = 0, sum = 0; i <= m; i++) c = cnt[i], cnt[i] = sum, sum += c;
+		for (i = 0; i < n; i++) dst[cnt[(src[i].srt>>sh)&m]++] = src[i];
+		t = src; src = dst; dst = t;
+	}
+	if (src != a) memcpy(a, src, n * sizeof(anchor1_t));
+}
+
 void minimizers_qgen0(ha_abuf_t *ab, char* rs, int64_t rl, uint64_t mz_w, uint64_t mz_k, Candidates_list *cl, kvec_t_u8_warp* k_flag, 
 void *ha_flt_tab, ha_pt_t *ha_idx, All_reads* rdb, kvec_t_u64_warp* dbg_ct, st_mt_t *sp, uint32_t *high_occ, uint32_t *low_occ)
 {
@@ -1023,6 +1053,8 @@ void *ha_flt_tab, ha_pt_t *ha_idx, All_reads* rdb, kvec_t_u64_warp* dbg_ct, st_m
 		REALLOC(ab->a, ab->m_a);
 	}
 
+	int64_t mono = 1;///minimizer positions strictly increasing => stable sort is exact
+	for (i = 1; i < ab->mz.n; ++i) if (ab->mz.a[i].pos <= ab->mz.a[i-1].pos) { mono = 0; break; }
 	for (i = 0, k = 0; i < ab->mz.n; ++i) {
 		///z is one of the minimizer
 		z = &ab->mz.a[i]; s = &ab->seed[i];
@@ -1046,7 +1078,21 @@ void *ha_flt_tab, ha_pt_t *ha_idx, All_reads* rdb, kvec_t_u64_warp* dbg_ct, st_m
 	}
 
 	k_mer_hit *p; uint64_t tid = (uint64_t)-1, tl = (uint64_t)-1;
-	radix_sort_ha_an1(ab->a, ab->a + ab->n_a);
+#ifdef AN1_SORT_CHECK
+	if (mono) {
+		anchor1_t *ref; MALLOC(ref, ab->n_a + 1); memcpy(ref, ab->a, ab->n_a * sizeof(anchor1_t));
+		radix_sort_ha_an1(ref, ref + ab->n_a);
+		for (k = 1, l = 0; k <= ab->n_a; ++k) if (k == ab->n_a || ref[k].srt != ref[l].srt) { if (k-l>1) radix_sort_ha_an3(ref+l, ref+k); l = k; }
+		ha_an1_sort_stable(ab->a, ab->n_a, &ab->tmp, &ab->m_tmp);
+		for (k = 1, l = 0; k <= ab->n_a; ++k) if (k == ab->n_a || ab->a[k].srt != ab->a[l].srt) { if (k-l>1) radix_sort_ha_an3(ab->a+l, ab->a+k); l = k; }
+		for (k = 0; k < ab->n_a; ++k) if (ref[k].srt != ab->a[k].srt || ref[k].self_off != ab->a[k].self_off || ref[k].other_off != ab->a[k].other_off || ref[k].cnt != ab->a[k].cnt) break;
+		if (k < ab->n_a) { fprintf(stderr, "AN1_SORT_CHECK mismatch n_a=%lu\n", (unsigned long)ab->n_a); abort(); }
+		free(ref); __sync_fetch_and_add(&an1_chk_mono, 1);
+	} else { radix_sort_ha_an1(ab->a, ab->a + ab->n_a); __sync_fetch_and_add(&an1_chk_nomono, 1); }
+#else
+	if (mono) ha_an1_sort_stable(ab->a, ab->n_a, &ab->tmp, &ab->m_tmp);
+	else radix_sort_ha_an1(ab->a, ab->a + ab->n_a);
+#endif
 	for (k = 1, l = 0; k <= ab->n_a; ++k) {
 		if (k == ab->n_a || ab->a[k].srt != ab->a[l].srt) {
 			if (k-l>1) radix_sort_ha_an3(ab->a+l, ab->a+k);

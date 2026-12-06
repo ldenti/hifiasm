@@ -87,6 +87,7 @@ static ko_longopt_t long_options[] = {
     { "clonality",    ko_required_argument, 369},
     { "dispersion",   ko_required_argument, 370},
     { "somatic-fnr",  ko_required_argument, 371},
+    { "ec-only",      ko_no_argument, 372},
     // { "path-round",     ko_required_argument, 348},
 	{ 0, 0, 0 }
 };
@@ -144,6 +145,8 @@ void Print_H(hifiasm_opt_t* asm_opt)
     fprintf(stderr, "                 over-dispersion alpha for neg-binomial model [%.2f]\n", asm_opt->dispersion);
     fprintf(stderr, "    --somatic-fnr FLOAT\n");
     fprintf(stderr, "                 max false-negative rate for somatic SFS threshold [%.2f]\n", asm_opt->somatic_fnr);
+    fprintf(stderr, "    --ec-only    write the corrected reads (PREFIX.ec.fa/.ec.fq) and exit; skips final\n");
+    fprintf(stderr, "                 overlaps, .bin files and graph construction (implies --write-ec)\n");
     fprintf(stderr, "    --lowQ       INT\n");
     fprintf(stderr, "                 output contig regions with >=INT%% inconsistency in BED format; 0 to disable [%d]\n", asm_opt->bed_inconsist_rate);
     fprintf(stderr, "    --b-cov      INT\n");
@@ -364,6 +367,7 @@ void init_opt(hifiasm_opt_t* asm_opt)
     asm_opt->is_topo_trans = 1;
     asm_opt->is_bub_trans = 1;
     asm_opt->bin_only = 0;
+    asm_opt->ec_only = 0;
     asm_opt->ul_clean_round = 1;
     asm_opt->prt_dbg_gfa = 0;
     asm_opt->integer_correct_round = 0;
@@ -1104,6 +1108,9 @@ int CommandLine_process(int argc, char *argv[], hifiasm_opt_t* asm_opt)
             asm_opt->dispersion = atof(opt.arg);
         } else if (c == 371) {
             asm_opt->somatic_fnr = atof(opt.arg);
+        } else if (c == 372) {
+            asm_opt->ec_only = 1;
+            asm_opt->flag |= HA_F_WRITE_EC;
         } else if (c == 'l') {   ///0: disable purge_dup; 1: purge containment; 2: purge overlap
             asm_opt->purge_level_primary = asm_opt->purge_level_trio = atoi(opt.arg);
         }

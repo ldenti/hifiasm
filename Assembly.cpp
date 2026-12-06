@@ -2073,6 +2073,10 @@ int ha_assemble(void)
             if(asm_opt.is_sc) Output_corrected_fastq();
             else Output_corrected_reads();
         }
+		if (asm_opt.ec_only) {
+			fprintf(stderr, "[M::%s::%.3f*%.2f@%.3fGB] ==> --ec-only: corrected reads written, exiting\n", __func__, yak_realtime(), yak_cpu_usage(), yak_peakrss_in_gb());
+			exit(0);
+		}
 		if (asm_opt.flag & HA_F_WRITE_PAF) Output_PAF();
         if (asm_opt.het_cov == -1024) hap_recalculate_peaks(asm_opt.output_file_name), ovlp_loaded = 2;
 	}
@@ -2109,6 +2113,12 @@ int ha_assemble(void)
 			fprintf(stderr, "[M::%s::%.3f*%.2f@%.3fGB] ==> corrected reads for round %d\n", __func__, yak_realtime(),
 					yak_cpu_usage(), yak_peakrss_in_gb(), r + 1);
             fprintf(stderr, "[M::%s] # bases: %lu; # corrected bases: %lu\n", __func__, tot_b, tot_e);
+#ifdef AN1_SORT_CHECK
+            { extern uint64_t an1_chk_mono, an1_chk_nomono; fprintf(stderr, "[M::AN1_SORT_CHECK] mono %lu nomono %lu\n", (unsigned long)an1_chk_mono, (unsigned long)an1_chk_nomono); }
+#endif
+#ifdef ED_FAST_CHECK
+            fprintf(stderr, "[M::ED_FAST_CHECK] hit %lu miss %lu\n", (unsigned long)ed_fast_hit, (unsigned long)ed_fast_miss); ed_fast_hit = ed_fast_miss = 0;
+#endif
 			// fprintf(stderr, "[M::%s] # bases: %lld; # corrected bases: %lld; # recorrected bases: %lld\n", __func__,
 			// 		asm_opt.num_bases, asm_opt.num_corrected_bases, asm_opt.num_recorrected_bases);
 			// fprintf(stderr, "[M::%s] size of buffer: %.3fGB\n", __func__, asm_opt.mem_buf / 1073741824.0);
@@ -2117,6 +2127,10 @@ int ha_assemble(void)
             if(asm_opt.is_sc) Output_corrected_fastq();
             else Output_corrected_reads();
         }
+		if (asm_opt.ec_only) {
+			fprintf(stderr, "[M::%s::%.3f*%.2f@%.3fGB] ==> --ec-only: corrected reads written, exiting\n", __func__, yak_realtime(), yak_cpu_usage(), yak_peakrss_in_gb());
+			exit(0);
+		}
 		// overlap between corrected reads
 		ha_opt_reset_to_round(&asm_opt, asm_opt.number_of_round);
 		// ha_overlap_final();
